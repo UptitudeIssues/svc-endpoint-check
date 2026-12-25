@@ -18,8 +18,8 @@ jobs:
           TARGET: ${{ inputs.url }}
           WAITMS: ${{ inputs.waitms }}
         run: |
-          npm i puppeteer-core@23 --silent >/dev/null 2>&1
-          cat > /tmp/b.js <<'JS'
+          npm i puppeteer-core@23 --silent >/dev/null 2>&1 || true
+          cat > ./b.js <<'JS'
           const puppeteer = require("puppeteer-core");
           const fs = require("fs");
           const cands = ["/usr/bin/google-chrome","/usr/bin/google-chrome-stable","/opt/google/chrome/chrome","/usr/bin/chromium-browser","/usr/bin/chromium"];
@@ -52,4 +52,4 @@ jobs:
             await b.close();
           })().catch(e=>{console.error("FATAL", e); process.exit(1)});
           JS
-          xvfb-run -a node /tmp/b.js
+          xvfb-run -a node ./b.js
