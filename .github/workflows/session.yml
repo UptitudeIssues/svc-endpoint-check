@@ -9,7 +9,7 @@ on:
         description: 'login password'
         required: true
       targets:
-        description: 'JSON array of {name,method,url,headers?,body?}'
+        description: 'JSON array of {name,method,url,headers?,body?,auth?}'
         required: true
       slow:
         description: 'seconds between requests'
@@ -56,6 +56,7 @@ jobs:
               if line.lower().startswith(('http/','x-envoy','cf-ray','content-type:')):
                   print('H', line.strip())
           print('BODY', bb.replace('\n',' ')[:300])
+          at = it = rt = ''
           try:
               j = json.loads(bb)
               tok = j.get('tokens') or {}
@@ -63,7 +64,6 @@ jobs:
               print('FEATURES', json.dumps(j.get('features'))[:500])
               print('TOKLEN', {k: len(v) for k, v in tok.items()})
               at = tok.get('access_token',''); it = tok.get('id_token',''); rt = tok.get('refresh_token','')
-              # decode jwt payload (no verify) for claims review
               import base64
               for nm, t in (('access', at), ('id', it)):
                   try:
@@ -74,27 +74,29 @@ jobs:
                       print('CLAIMS_'+nm, 'decode_err', str(e)[:100])
           except Exception as e:
               print('LOGIN_PARSE_ERR', str(e))
-              at = it = rt = ''
+          def sub(s):
+              return s.replace('{accessToken}', at).replace('{idToken}', it).replace('{refreshToken}', rt)
           spec = json.loads(os.environ['TARGETS'])
           slow = float(os.environ.get('SLOW') or '1.5')
           for i, r in enumerate(spec):
               name = r.get('name', 'req%d' % i)
               method = r.get('method', 'GET')
-              headers = dict(r.get('headers') or {})
+              headers = {k: sub(str(v)) for k, v in (r.get('headers') or {}).items()}
+              am = r.get('auth', 'all')
+              if am not in (False, 'none'):
+                  if am != 'id' and at: headers.setdefault('accessToken', at)
+                  if am != 'access' and it: headers.setdefault('idToken', it)
+                  if rt: headers.setdefault('refreshToken', rt)
               headers.setdefault('Accept', 'application/json')
               headers.setdefault('User-Agent', UA_WEB)
-              if at: headers['accessToken'] = at
-              if it: headers['idToken'] = it
-              if rt: headers['refreshToken'] = rt
-              if r.get('auth') is False:
-                  headers.pop('accessToken', None); headers.pop('idToken', None); headers.pop('refreshToken', None)
               body = r.get('body')
               if isinstance(body, (dict, list)): body = json.dumps(body)
+              if body is not None: body = sub(body)
               st, hh, bb = call(method, r['url'], headers, body)
               print('=== REQ', name, method, r['url'])
               print('RESULT', st)
               for line in hh.splitlines():
-                  if line.lower().startswith(('http/','x-envoy','cf-ray','cf-mitigated','content-type:','location:','access-control-allow-origin')):
+                  if line.lower().startswith(('http/','x-envoy','cf-ray','cf-mitigated','content-type:','location:','www-authenticate','content-length')):
                       print('H', line.strip())
               print('BODY', bb.replace('\n',' ')[:1500])
               print('=== END', name)
