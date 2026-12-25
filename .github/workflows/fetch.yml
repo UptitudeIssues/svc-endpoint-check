@@ -21,13 +21,15 @@ jobs:
           PATHX: ${{ inputs.path }}
         run: |
           set -e
-          curl -sS -m 180 -o /tmp/f.bin "$URL"
+          UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+          curl -sS -m 180 --compressed -A "$UA" -H 'Accept-Language: en-AU,en;q=0.9' -o /tmp/f.bin "$URL"
           ls -l /tmp/f.bin
           sha256sum /tmp/f.bin
+          head -c 120 /tmp/f.bin; echo
           mkdir -p "$(dirname "$PATHX")"
           cp /tmp/f.bin "$PATHX"
           git config user.email "ci@example.com"
           git config user.name "ci"
           git add "$PATHX"
-          git commit -m "add $PATHX" || true
+          git commit -m "update $PATHX" || true
           git push
