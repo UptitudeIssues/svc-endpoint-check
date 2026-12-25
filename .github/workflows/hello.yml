@@ -1,0 +1,9 @@
+name: hello
+on:
+  workflow_dispatch:
+jobs:
+  hi:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo HELLO_FROM_RUNNER
+      - run: curl -sS -m 20 -o /dev/null -w 'gh_egress=%{remote_ip} code=%{http_code}\n' https://api.ipify.org
