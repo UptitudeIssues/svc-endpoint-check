@@ -1,0 +1,33 @@
+name: fetch
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'URL to fetch'
+        required: true
+      path:
+        description: 'repo path to store'
+        required: true
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: get
+        env:
+          URL: ${{ inputs.url }}
+          PATHX: ${{ inputs.path }}
+        run: |
+          set -e
+          curl -sS -m 180 -o /tmp/f.bin "$URL"
+          ls -l /tmp/f.bin
+          sha256sum /tmp/f.bin
+          mkdir -p "$(dirname "$PATHX")"
+          cp /tmp/f.bin "$PATHX"
+          git config user.email "ci@example.com"
+          git config user.name "ci"
+          git add "$PATHX"
+          git commit -m "add $PATHX" || true
+          git push
