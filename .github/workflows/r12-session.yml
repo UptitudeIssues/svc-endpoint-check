@@ -1,0 +1,95 @@
+name: r12-session
+on:
+  workflow_dispatch:
+    inputs:
+      email:
+        description: 'login email'
+        required: true
+      password:
+        description: 'login password'
+        required: true
+      targets:
+        description: 'JSON array of {name,method,url,headers?,body?,auth?}'
+        required: true
+      slow:
+        description: 'seconds between requests'
+        required: false
+        default: '1.5'
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: run
+        env:
+          EMAIL: ${{ inputs.email }}
+          PASSWORD: ${{ inputs.password }}
+          TARGETS: ${{ inputs.targets }}
+          SLOW: ${{ inputs.slow }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, time, base64
+          BASE = 'https://backend.zurich.dmz.prod.calebandbrown.com'
+          UA_IOS = 'CalebBrown/2.3.0 (iPhone; iOS 17.5; Scale/3.00)'
+          UA_WEB = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+          def call(method, url, headers, body=None):
+              cmd = ['curl','-sS','-m','40','--compressed','-o','/tmp/b.out','-D','/tmp/b.hdr','-w','%{http_code}|%{size_download}|%{content_type}','-X',method]
+              for k, v in headers.items():
+                  cmd += ['-H', '%s: %s' % (k, v)]
+              if body is not None:
+                  cmd += ['--data-raw', body]
+              cmd.append(url)
+              p = subprocess.run(cmd, capture_output=True, text=True)
+              try:
+                  bb = open('/tmp/b.out','rb').read().decode('utf-8','replace')
+              except Exception:
+                  bb = ''
+              try:
+                  hh = open('/tmp/b.hdr','rb').read().decode('utf-8','replace')
+              except Exception:
+                  hh = ''
+              return p.stdout.strip(), hh, bb
+          email = os.environ['EMAIL']; pw = os.environ['PASSWORD']
+          login = json.dumps({'email': email, 'password': pw, 'mfa': '', 'turnstileToken': ''})
+          st, hh, bb = call('POST', BASE + '/auth/loginv2', {'Accept':'application/json','Content-Type':'application/json','x-platform':'ios-portal','User-Agent':UA_IOS}, login)
+          print('=== LOGIN', email, st)
+          print('LOGIN_B64', base64.b64encode(bb.encode()).decode())
+          at = it = rt = ''
+          try:
+              j = json.loads(bb)
+              tok = j.get('tokens') or {}
+              print('PERMISSION', json.dumps(j.get('permission')))
+              print('FEATURES', json.dumps(j.get('features'))[:500])
+              print('TOKLEN', {k: len(v) for k, v in tok.items()})
+              at = tok.get('access_token',''); it = tok.get('id_token',''); rt = tok.get('refresh_token','')
+              print('TOKB64', base64.b64encode(json.dumps({'access_token':at,'id_token':it,'refresh_token':rt}).encode()).decode())
+          except Exception as e:
+              print('LOGIN_PARSE_ERR', str(e))
+          def sub(s):
+              return s.replace('{accessToken}', at).replace('{idToken}', it).replace('{refreshToken}', rt)
+          spec = json.loads(os.environ['TARGETS'])
+          slow = float(os.environ.get('SLOW') or '1.5')
+          for i, r in enumerate(spec):
+              name = r.get('name', 'req%d' % i)
+              method = r.get('method', 'GET')
+              headers = {k: sub(str(v)) for k, v in (r.get('headers') or {}).items()}
+              am = r.get('auth', 'all')
+              if am not in (False, 'none'):
+                  if am != 'id' and at: headers.setdefault('accessToken', at)
+                  if am != 'access' and it: headers.setdefault('idToken', it)
+                  if rt: headers.setdefault('refreshToken', rt)
+              headers.setdefault('Accept', 'application/json')
+              headers.setdefault('User-Agent', UA_WEB)
+              body = r.get('body')
+              if isinstance(body, (dict, list)): body = json.dumps(body)
+              if body is not None: body = sub(body)
+              st, hh, bb = call(method, r['url'], headers, body)
+              print('=== REQ', name, method, r['url'])
+              print('RESULT', st)
+              for line in hh.splitlines():
+                  if line.lower().startswith(('http/','x-envoy','cf-ray','cf-mitigated','content-type:','location:','x-correlation','correlation-id','content-length')):
+                      print('H', line.strip())
+              print('BODY', bb.replace('\n',' ')[:1200])
+              print('BODY_B64', base64.b64encode(bb.encode()).decode()[:8000])
+              print('=== END', name)
+              if slow > 0: time.sleep(slow)
+          PY
