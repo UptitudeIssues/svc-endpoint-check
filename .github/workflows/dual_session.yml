@@ -1,0 +1,82 @@
+name: ep-dual-session
+on:
+  workflow_dispatch:
+    inputs:
+      email1:
+        required: true
+      password1:
+        required: true
+      email2:
+        required: true
+      password2:
+        required: true
+      targets:
+        description: 'JSON array of {name,method,url,headers?,body?}'
+        required: true
+      slow:
+        required: false
+        default: '1.5'
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: run
+        env:
+          E1: ${{ inputs.email1 }}
+          P1: ${{ inputs.password1 }}
+          E2: ${{ inputs.email2 }}
+          P2: ${{ inputs.password2 }}
+          TARGETS: ${{ inputs.targets }}
+          SLOW: ${{ inputs.slow }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, time
+          BASE = 'https://backend.zurich.dmz.prod.calebandbrown.com'
+          UA_IOS = 'CalebBrown/2.3.0 (iPhone; iOS 17.5; Scale/3.00)'
+          UA_WEB = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+          def call(method, url, headers, body=None):
+              cmd = ['curl','-sS','-m','30','--compressed','-o','/tmp/b.out','-D','/tmp/b.hdr','-w','%{http_code}|%{size_download}|%{content_type}','-X',method]
+              for k, v in headers.items():
+                  cmd += ['-H', '%s: %s' % (k, v)]
+              if body is not None:
+                  cmd += ['--data-raw', body]
+              cmd.append(url)
+              p = subprocess.run(cmd, capture_output=True, text=True)
+              try: bb = open('/tmp/b.out','rb').read().decode('utf-8','replace')
+              except Exception: bb = ''
+              try: hh = open('/tmp/b.hdr','rb').read().decode('utf-8','replace')
+              except Exception: hh = ''
+              return p.stdout.strip(), hh, bb
+          spec = json.loads(os.environ['TARGETS'])
+          slow = float(os.environ.get('SLOW') or '1.5')
+          for tag, email, pw in (('a1', os.environ['E1'], os.environ['P1']), ('a2', os.environ['E2'], os.environ['P2'])):
+              login = json.dumps({'email': email, 'password': pw, 'mfa': '', 'turnstileToken': ''})
+              st, hh, bb = call('POST', BASE + '/auth/loginv2', {'Accept':'application/json','Content-Type':'application/json','x-platform':'ios-portal','User-Agent':UA_IOS}, login)
+              at = it = rt = ''
+              print('=== LOGIN %s %s %s' % (tag, email, st))
+              print('BODY %s' % bb.replace('\n',' ')[:300])
+              try:
+                  j = json.loads(bb); tok = j.get('tokens') or {}
+                  print('PERMISSION %s %s' % (tag, json.dumps(j.get('permission'))))
+                  print('TOKLEN %s %s' % (tag, {k: len(v) for k, v in tok.items()}))
+                  at = tok.get('access_token',''); it = tok.get('id_token',''); rt = tok.get('refresh_token','')
+              except Exception as e:
+                  print('LOGIN_PARSE_ERR %s %s' % (tag, str(e)[:120]))
+              if not at: continue
+              for i, r in enumerate(spec):
+                  name = tag + '-' + r.get('name', 'req%d' % i)
+                  headers = dict(r.get('headers') or {})
+                  headers.setdefault('Accept', 'application/json')
+                  headers.setdefault('User-Agent', UA_WEB)
+                  headers.setdefault('accessToken', at)
+                  headers.setdefault('idToken', it)
+                  if rt: headers.setdefault('refreshToken', rt)
+                  body = r.get('body')
+                  if isinstance(body, (dict, list)): body = json.dumps(body)
+                  st2, hh2, bb2 = call(r.get('method','GET'), r['url'], headers, body)
+                  print('=== REQ %s %s %s' % (name, r.get('method','GET'), r['url']))
+                  print('RESULT %s %s' % (name, st2))
+                  print('BODY %s %s' % (name, bb2.replace('\n',' ')[:1200]))
+                  print('=== END %s' % name)
+                  if slow > 0: time.sleep(slow)
+          PY
