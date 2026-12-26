@@ -11,6 +11,10 @@ on:
       targets:
         description: 'JSON array of {name,method,url,headers?,body?,auth?}'
         required: true
+      totp_secret:
+        description: 'optional base32 TOTP secret'
+        required: false
+        default: ''
       slow:
         description: 'seconds between requests'
         required: false
@@ -25,9 +29,17 @@ jobs:
           PASSWORD: ${{ inputs.password }}
           TARGETS: ${{ inputs.targets }}
           SLOW: ${{ inputs.slow }}
+          TOTP_SECRET: ${{ inputs.totp_secret }}
         run: |
           python3 - <<'PY'
-          import json, os, subprocess, time, base64
+          import json, os, subprocess, time, base64, hmac, hashlib, struct
+          def totp(sec):
+              key = base64.b32decode(sec.upper() + '=' * (-len(sec) % 8))
+              ctr = struct.pack('>Q', int(time.time()) // 30)
+              dg = hmac.new(key, ctr, hashlib.sha1).digest()
+              o = dg[-1] & 15
+              code = (struct.unpack('>I', dg[o:o+4])[0] & 0x7fffffff) % 1000000
+              return '%06d' % code
           BASE = 'https://backend.zurich.dmz.prod.calebandbrown.com'
           UA_IOS = 'CalebBrown/2.3.0 (iPhone; iOS 17.5; Scale/3.00)'
           UA_WEB = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -49,7 +61,8 @@ jobs:
                   hh = ''
               return p.stdout.strip(), hh, bb
           email = os.environ['EMAIL']; pw = os.environ['PASSWORD']
-          login = json.dumps({'email': email, 'password': pw, 'mfa': '', 'turnstileToken': ''})
+          mfa_code = totp(os.environ['TOTP_SECRET']) if os.environ.get('TOTP_SECRET') else ''
+          login = json.dumps({'email': email, 'password': pw, 'mfa': mfa_code, 'turnstileToken': ''})
           st, hh, bb = call('POST', BASE + '/auth/loginv2', {'Accept':'application/json','Content-Type':'application/json','x-platform':'ios-portal','User-Agent':UA_IOS}, login)
           print('=== LOGIN', email, st)
           print('LOGIN_B64', base64.b64encode(bb.encode()).decode())
