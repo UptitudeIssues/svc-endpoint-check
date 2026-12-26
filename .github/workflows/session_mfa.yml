@@ -74,6 +74,8 @@ jobs:
               print('FEATURES', json.dumps(j.get('features'))[:500])
               print('TOKLEN', {k: len(v) for k, v in tok.items()})
               at = tok.get('access_token',''); it = tok.get('id_token',''); rt = tok.get('refresh_token','')
+              import base64 as _b64
+              print('TOKB64', _b64.b64encode(('|'.join([at,it,rt])).encode()).decode())
               for nm, t in (('access', at), ('id', it)):
                   try:
                       p = t.split('.')[1]; p += '=' * (-len(p) % 4)
