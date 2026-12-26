@@ -110,6 +110,7 @@ jobs:
                   if line.lower().startswith(('http/','x-envoy','cf-ray','cf-mitigated','content-type:','location:','www-authenticate','content-length','correlation-id:')):
                       print('H', line.strip())
               print('BODY', bb2.replace('\n',' ')[:1500])
+              print('BODY_B64', base64.b64encode(bb2.encode()).decode()[:40000])
               print('=== END', name)
               if slow > 0: time.sleep(slow)
           PY
